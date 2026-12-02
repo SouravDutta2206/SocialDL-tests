@@ -15,8 +15,7 @@ import com.socialdl.src.core.model.MediaFormat
 import com.socialdl.src.core.model.MediaItem
 import com.socialdl.src.core.model.Platform
 import com.socialdl.src.core.model.uiKey
-import com.socialdl.src.core.settings.AppSettings
-import com.socialdl.src.core.settings.SettingsRepository
+import com.socialdl.src.core.settings.InMemorySettingsRepository
 import com.socialdl.src.extraction.api.ExtractionError
 import com.socialdl.src.extraction.api.ExtractionResult
 import com.socialdl.src.extraction.api.ExtractorRegistry
@@ -26,8 +25,6 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
@@ -96,7 +93,7 @@ class HomeViewModelTest {
     private fun buildDownloadManager(availableBytes: Long): DownloadManager = DownloadManager(
         context = context,
         jobRepository = DownloadJobRepository(database, database.downloadJobDao(), database.downloadDao()),
-        settingsRepository = FakeSettingsRepository(),
+        settingsRepository = InMemorySettingsRepository(),
         workScheduler = scheduler,
         storageSpaceChecker = StorageSpaceChecker { availableBytes },
     )
@@ -218,6 +215,39 @@ class HomeViewModelTest {
     }
 
     @Test
+    fun `resolveItemFormats preserves original sourceUrl and uiKey when extractor canonicalizes url`() = runTest(testDispatcher) {
+        val originalUrl = "https://www.youtube.com/watch?v=vid1&list=PL123&index=2"
+        val canonicalUrl = "https://youtube.com/watch?v=canonical"
+        val placeholder = MediaItem(
+            platform = Platform.YOUTUBE,
+            sourceUrl = originalUrl,
+            title = "Track 2",
+            carouselIndex = 2,
+            videoFormats = listOf(MediaFormat.PLACEHOLDER_BEST_VIDEO),
+        )
+        val originalKey = placeholder.uiKey()
+        ytExtractor.result = ExtractionResult.Success(listOf(placeholder))
+        viewModel.submitQuery(originalUrl)
+        advanceUntilIdle()
+
+        val canonicalResolved = sampleItem(Platform.YOUTUBE, canonicalUrl, title = "Track 2")
+        ytExtractor.result = ExtractionResult.Success(listOf(canonicalResolved))
+        var callbackItem: MediaItem? = null
+
+        viewModel.resolveItemFormats(placeholder, originalKey) { resolved ->
+            callbackItem = resolved
+        }
+        advanceUntilIdle()
+
+        val stateItem = viewModel.uiState.value.mediaItems.single()
+        assertEquals(originalUrl, callbackItem!!.sourceUrl)
+        assertEquals(originalKey, callbackItem!!.uiKey())
+        assertEquals(originalUrl, stateItem.sourceUrl)
+        assertEquals(originalKey, stateItem.uiKey())
+        assertFalse(stateItem.isPlaceholder)
+    }
+
+    @Test
     fun `startDirectDownload, enqueueSingleDownload, and enqueueBatchDownload handle success and insufficient storage`() = runBlocking {
         downloadManager.awaitStartupReconciled()
 
@@ -268,26 +298,6 @@ class HomeViewModelTest {
         val enqueued = mutableListOf<String>()
         override suspend fun enqueue(jobId: String, wifiOnly: Boolean) { enqueued += jobId }
         override suspend fun cancel(jobId: String) = Unit
-    }
-
-    private class FakeSettingsRepository : SettingsRepository {
-        override val appSettings: Flow<AppSettings> = MutableStateFlow(AppSettings())
-        override val maxConcurrentDownloads: Flow<Int> = MutableStateFlow(2)
-        override val wifiOnlyDownloads: Flow<Boolean> = MutableStateFlow(false)
-        override val forceH264Transcode: Flow<Boolean> = MutableStateFlow(false)
-        override val startupPermissionsRequested: Flow<Boolean> = MutableStateFlow(true)
-        override suspend fun setMaxConcurrentDownloads(max: Int) = Unit
-        override suspend fun setWifiOnlyDownloads(wifiOnly: Boolean) = Unit
-        override suspend fun setForceH264Transcode(force: Boolean) = Unit
-        override suspend fun setStartupPermissionsRequested(requested: Boolean) = Unit
-        override suspend fun setAudioFolderUri(uri: String?) = Unit
-        override suspend fun setVideoFolderUri(uri: String?) = Unit
-        override suspend fun setImageFolderUri(uri: String?) = Unit
-        override suspend fun setCheckAvailableStorage(enabled: Boolean) = Unit
-        override suspend fun setTrimFilenames(enabled: Boolean) = Unit
-        override suspend fun setMaxConcurrentFragments(max: Int) = Unit
-        override suspend fun setUseCookies(enabled: Boolean) = Unit
-        override suspend fun setPlatformCookieEnabled(platform: Platform, enabled: Boolean) = Unit
     }
 
     private companion object {

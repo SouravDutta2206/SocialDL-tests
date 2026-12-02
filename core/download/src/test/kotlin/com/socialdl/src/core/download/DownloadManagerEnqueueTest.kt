@@ -10,15 +10,16 @@ import com.socialdl.src.core.model.MediaFormat
 import com.socialdl.src.core.model.MediaItem
 import com.socialdl.src.core.model.Platform
 import com.socialdl.src.core.settings.AppSettings
-import com.socialdl.src.core.settings.SettingsRepository
+import com.socialdl.src.core.settings.InMemorySettingsRepository
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onEach
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
@@ -75,7 +76,7 @@ class DownloadManagerEnqueueTest {
         DownloadManager(
             context = ApplicationProvider.getApplicationContext(),
             jobRepository = repository,
-            settingsRepository = FakeSettingsRepository(settings),
+            settingsRepository = InMemorySettingsRepository(settings),
             workScheduler = scheduler,
             storageSpaceChecker = StorageSpaceChecker { availableBytes },
         )
@@ -386,6 +387,92 @@ class DownloadManagerEnqueueTest {
     }
 
     @Test
+    fun `batch enqueue reads appSettings at most once regardless of batch size`() = runTest {
+        manager.awaitStartupReconciled()
+
+        val settingsRepo = CountingSettingsRepository(
+            AppSettings(
+                checkAvailableStorage = true,
+                forceH264Transcode = false,
+                wifiOnlyDownloads = true,
+            )
+        )
+        val countingManager = DownloadManager(
+            context = ApplicationProvider.getApplicationContext(),
+            jobRepository = repository,
+            settingsRepository = settingsRepo,
+            workScheduler = scheduler,
+            storageSpaceChecker = StorageSpaceChecker { Long.MAX_VALUE },
+        )
+
+        val entries = (1..5).map { idx ->
+            BatchDownloadEntry(
+                mediaItem = mediaItem.copy(
+                    sourceUrl = "https://www.youtube.com/watch?v=count-$idx",
+                    title = "Item $idx",
+                ),
+                selectedFormat = VIDEO_FORMAT,
+            )
+        }
+
+        val ids = countingManager.enqueueBatchDownload(entries)
+
+        assertEquals(5, ids.size)
+        assertEquals(1, settingsRepo.appSettingsReads.get())
+    }
+
+    @Test
+    fun `batch enqueue with null container uses recommended container and pairs copyable audio`() = runTest {
+        manager.awaitStartupReconciled()
+
+        val aacAudio = MediaFormat(
+            id = "audio-aac",
+            kind = FormatKind.AUDIO,
+            container = "M4A",
+            label = "128kbps",
+            codec = "mp4a.40.2",
+            directUrl = "https://cdn.example.com/audio.m4a",
+        )
+        val opusAudio = MediaFormat(
+            id = "audio-opus",
+            kind = FormatKind.AUDIO,
+            container = "WEBM",
+            label = "160kbps",
+            codec = "opus",
+            directUrl = "https://cdn.example.com/audio.webm",
+        )
+        // Concrete non-placeholder muxed VP9 format whose raw container is "MP4";
+        // with entry.container = null, resolveOutputPlan should recommend "WEBM"
+        // and selectPairedAudio should prefer Opus (copyable into WEBM) over AAC.
+        val vp9Video = MediaFormat(
+            id = "format-vp9",
+            kind = FormatKind.VIDEO,
+            container = "MP4",
+            label = "1080P",
+            codec = "vp09.00.41.08",
+            directUrl = "https://cdn.example.com/video-vp9.mp4",
+            requiresMuxing = true,
+            pairedAudioFormatId = aacAudio.id,
+        )
+        val vp9Item = MediaItem(
+            platform = Platform.YOUTUBE,
+            sourceUrl = "https://www.youtube.com/watch?v=vp9-recommended",
+            title = "VP9 Video",
+            videoFormats = listOf(vp9Video),
+            audioFormats = listOf(aacAudio, opusAudio),
+        )
+
+        val ids = manager.enqueueBatchDownload(
+            listOf(BatchDownloadEntry(mediaItem = vp9Item, selectedFormat = vp9Video, container = null))
+        )
+
+        assertEquals(1, ids.size)
+        val row = database.downloadJobDao().getJob(ids.single())!!
+        assertEquals("WEBM", row.container)
+        assertEquals(opusAudio.directUrl, row.audioDirectUrl)
+    }
+
+    @Test
     fun `cancelDownload deletes the row and cancels scheduled work while removeFailedJob deletes only the row`() = runTest {
         val activeId = manager.enqueueDownload(mediaItem, VIDEO_FORMAT)
         manager.cancelDownload(activeId)
@@ -438,7 +525,7 @@ class DownloadManagerEnqueueTest {
         val restartedManager = DownloadManager(
             context = context,
             jobRepository = repository,
-            settingsRepository = FakeSettingsRepository(),
+            settingsRepository = InMemorySettingsRepository(),
             workScheduler = freshScheduler,
             storageSpaceChecker = StorageSpaceChecker { Long.MAX_VALUE },
         )
@@ -503,27 +590,13 @@ class DownloadManagerEnqueueTest {
         }
     }
 
-    private class FakeSettingsRepository(
+    private class CountingSettingsRepository(
         settings: AppSettings = AppSettings(),
-    ) : SettingsRepository {
-        override val appSettings: Flow<AppSettings> = MutableStateFlow(settings)
-        override val maxConcurrentDownloads: Flow<Int> = MutableStateFlow(3)
-        override val wifiOnlyDownloads: Flow<Boolean> = MutableStateFlow(false)
-        override val forceH264Transcode: Flow<Boolean> = MutableStateFlow(false)
-        override val startupPermissionsRequested: Flow<Boolean> = MutableStateFlow(true)
+    ) : InMemorySettingsRepository(settings) {
+        val appSettingsReads = AtomicInteger(0)
 
-        override suspend fun setMaxConcurrentDownloads(max: Int) = Unit
-        override suspend fun setWifiOnlyDownloads(wifiOnly: Boolean) = Unit
-        override suspend fun setForceH264Transcode(force: Boolean) = Unit
-        override suspend fun setStartupPermissionsRequested(requested: Boolean) = Unit
-        override suspend fun setAudioFolderUri(uri: String?) = Unit
-        override suspend fun setVideoFolderUri(uri: String?) = Unit
-        override suspend fun setImageFolderUri(uri: String?) = Unit
-        override suspend fun setCheckAvailableStorage(enabled: Boolean) = Unit
-        override suspend fun setTrimFilenames(enabled: Boolean) = Unit
-        override suspend fun setMaxConcurrentFragments(max: Int) = Unit
-        override suspend fun setUseCookies(enabled: Boolean) = Unit
-        override suspend fun setPlatformCookieEnabled(platform: Platform, enabled: Boolean) = Unit
+        override val appSettings: Flow<AppSettings> =
+            super.appSettings.onEach { appSettingsReads.incrementAndGet() }
     }
 
     private companion object {

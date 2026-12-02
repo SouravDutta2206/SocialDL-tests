@@ -375,6 +375,44 @@ class FormatSelectorTest {
         assertEquals(a64Opus, fallbackAbove)
     }
 
+    @Test
+    fun `audio bitrate cap applies VBR tolerance and prefers container-copyable codec in band`() {
+        val a134Opus = format("a134_opus", FormatKind.AUDIO, bitrateKbps = 134, codec = "opus")
+        val a129Aac = format("a129_aac", FormatKind.AUDIO, bitrateKbps = 129, codec = "mp4a.40.2")
+        val a70Opus = format("a70_opus", FormatKind.AUDIO, bitrateKbps = 70, codec = "opus")
+        val media = item(audio = listOf(a134Opus, a129Aac, a70Opus))
+
+        val m4aPick = FormatSelector.select(
+            item = media,
+            requestedKind = FormatKind.AUDIO,
+            exactFormatId = "placeholder_audio_128",
+            allowExact = false,
+            targetBitrateKbps = 128,
+            preferredContainer = MediaContainer.M4A,
+        )
+        assertEquals(a129Aac, m4aPick)
+
+        val opusPick = FormatSelector.select(
+            item = media,
+            requestedKind = FormatKind.AUDIO,
+            exactFormatId = "placeholder_audio_128",
+            allowExact = false,
+            targetBitrateKbps = 128,
+            preferredContainer = MediaContainer.OPUS,
+        )
+        assertEquals(a134Opus, opusPick)
+
+        val defaultPick = FormatSelector.select(
+            item = media,
+            requestedKind = FormatKind.AUDIO,
+            exactFormatId = "placeholder_audio_128",
+            allowExact = false,
+            targetBitrateKbps = 128,
+            preferredContainer = null,
+        )
+        assertEquals(a134Opus, defaultPick)
+    }
+
     private fun item(
         video: List<MediaFormat> = emptyList(),
         audio: List<MediaFormat> = emptyList(),

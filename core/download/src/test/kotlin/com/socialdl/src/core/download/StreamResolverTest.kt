@@ -11,13 +11,10 @@ import com.socialdl.src.core.model.MediaFormat
 import com.socialdl.src.core.model.MediaItem
 import com.socialdl.src.core.model.MuxStrategy
 import com.socialdl.src.core.model.Platform
-import com.socialdl.src.core.settings.AppSettings
-import com.socialdl.src.core.settings.SettingsRepository
+import com.socialdl.src.core.settings.InMemorySettingsRepository
 import com.socialdl.src.extraction.api.ExtractionResult
 import com.socialdl.src.extraction.api.ExtractorRegistry
 import com.socialdl.src.extraction.api.MediaExtractor
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -184,6 +181,60 @@ class StreamResolverTest {
     }
 
     @Test
+    fun `paired audio prefers container-copyable AAC for MP4 output while still respecting rejectedAudioUrl`() = runTest {
+        val item = MediaItem(
+            platform = Platform.YOUTUBE,
+            sourceUrl = SOURCE_URL,
+            title = "Muxed H.264 video",
+            videoFormats = listOf(
+                MediaFormat(
+                    id = FORMAT_ID,
+                    kind = FormatKind.VIDEO,
+                    container = "MP4",
+                    label = "1080P",
+                    codec = "avc1.640028",
+                    directUrl = "https://cdn.example.com/video-h264",
+                    requiresMuxing = true,
+                    pairedAudioFormatId = "audio-opus",
+                )
+            ),
+            audioFormats = listOf(
+                MediaFormat(
+                    id = "audio-opus",
+                    kind = FormatKind.AUDIO,
+                    container = "WEBM",
+                    label = "160kbps",
+                    codec = "opus",
+                    directUrl = "https://cdn.example.com/audio-opus",
+                ),
+                MediaFormat(
+                    id = "audio-aac",
+                    kind = FormatKind.AUDIO,
+                    container = "M4A",
+                    label = "128kbps",
+                    codec = "mp4a.40.2",
+                    directUrl = "https://cdn.example.com/audio-aac",
+                ),
+            ),
+        )
+        val resolver = resolverWith(listOf(item))
+
+        val job1 = carouselJob(carouselIndex = 0).copy(id = "job-mp4-aac", container = "MP4")
+        repository.insertJob(job1)
+        val initialStreams = assertReady(resolver.resolve(job1))
+        assertEquals("MP4", initialStreams.container)
+        assertEquals("https://cdn.example.com/audio-aac", initialStreams.audioDirectUrl)
+
+        val job2 = carouselJob(carouselIndex = 0).copy(id = "job-mp4-aac-rejected", container = "MP4")
+        repository.insertJob(job2)
+        val retryStreams = assertReady(
+            resolver.resolve(job2, rejectedAudioUrl = "https://cdn.example.com/audio-aac")
+        )
+        assertEquals("MP4", retryStreams.container)
+        assertEquals("https://cdn.example.com/audio-opus", retryStreams.audioDirectUrl)
+    }
+
+    @Test
     fun `invalid stored formatKind fails closed with InvalidFormatKind`() = runTest {
         val badJob = carouselJob(0).copy(formatKind = "UNKNOWN_KIND")
         repository.insertJob(badJob)
@@ -204,7 +255,7 @@ class StreamResolverTest {
                 return ExtractionResult.Success(emptyList())
             }
         }
-        val resolver = StreamResolver(ExtractorRegistry(setOf(extractor)), repository, FakeSettingsRepository())
+        val resolver = StreamResolver(ExtractorRegistry(setOf(extractor)), repository, InMemorySettingsRepository())
 
         val missingJob = carouselJob(0)
         assertEquals(ResolveOutcome.Inactive, resolver.resolve(missingJob))
@@ -222,7 +273,7 @@ class StreamResolverTest {
                 return ExtractionResult.Success(emptyList())
             }
         }
-        val resolver = StreamResolver(ExtractorRegistry(setOf(extractor)), repository, FakeSettingsRepository())
+        val resolver = StreamResolver(ExtractorRegistry(setOf(extractor)), repository, InMemorySettingsRepository())
         val readyJob = carouselJob(0).copy(
             container = "MP4",
             directUrl = "https://cdn.example.com/fast.mp4",
@@ -266,7 +317,7 @@ class StreamResolverTest {
         val job = carouselJob(0)
         repository.insertJob(job)
 
-        val noExtractorResolver = StreamResolver(ExtractorRegistry(emptySet()), repository, FakeSettingsRepository())
+        val noExtractorResolver = StreamResolver(ExtractorRegistry(emptySet()), repository, InMemorySettingsRepository())
         assertEquals(ResolveOutcome.Failed(DownloadError.NoExtractor), noExtractorResolver.resolve(job))
 
         val failingExtractor = object : MediaExtractor {
@@ -275,7 +326,7 @@ class StreamResolverTest {
             override suspend fun extract(url: String): ExtractionResult =
                 ExtractionResult.Error(com.socialdl.src.extraction.api.ExtractionError.NetworkFailure("offline"))
         }
-        val failingResolver = StreamResolver(ExtractorRegistry(setOf(failingExtractor)), repository, FakeSettingsRepository())
+        val failingResolver = StreamResolver(ExtractorRegistry(setOf(failingExtractor)), repository, InMemorySettingsRepository())
         assertEquals(ResolveOutcome.Failed(DownloadError.ExtractionFailed), failingResolver.resolve(job))
 
         // Item only has AUDIO, but job requested VIDEO -> FormatUnavailable.
@@ -304,7 +355,7 @@ class StreamResolverTest {
                 return ExtractionResult.Success(listOf(anonItem))
             }
         }
-        val resolver = StreamResolver(ExtractorRegistry(setOf(extractor)), repository, FakeSettingsRepository())
+        val resolver = StreamResolver(ExtractorRegistry(setOf(extractor)), repository, InMemorySettingsRepository())
         val job = carouselJob(0).copy(container = "MP4", directUrl = "https://cdn.example.com/old.mp4")
         repository.insertJob(job)
 
@@ -353,7 +404,7 @@ class StreamResolverTest {
     private fun resolverWith(items: List<MediaItem>): StreamResolver = StreamResolver(
         extractorRegistry = ExtractorRegistry(setOf(FakeExtractor(items))),
         jobRepository = repository,
-        settingsRepository = FakeSettingsRepository(),
+        settingsRepository = InMemorySettingsRepository(),
     )
 
     private fun assertReady(outcome: ResolveOutcome): ResolvedStreams {
@@ -406,27 +457,6 @@ class StreamResolverTest {
 
         override suspend fun extract(url: String): ExtractionResult =
             ExtractionResult.Success(items)
-    }
-
-    private class FakeSettingsRepository : SettingsRepository {
-        override val appSettings: Flow<AppSettings> = MutableStateFlow(AppSettings())
-        override val maxConcurrentDownloads: Flow<Int> = MutableStateFlow(3)
-        override val wifiOnlyDownloads: Flow<Boolean> = MutableStateFlow(false)
-        override val forceH264Transcode: Flow<Boolean> = MutableStateFlow(false)
-        override val startupPermissionsRequested: Flow<Boolean> = MutableStateFlow(true)
-
-        override suspend fun setMaxConcurrentDownloads(max: Int) = Unit
-        override suspend fun setWifiOnlyDownloads(wifiOnly: Boolean) = Unit
-        override suspend fun setForceH264Transcode(force: Boolean) = Unit
-        override suspend fun setStartupPermissionsRequested(requested: Boolean) = Unit
-        override suspend fun setAudioFolderUri(uri: String?) = Unit
-        override suspend fun setVideoFolderUri(uri: String?) = Unit
-        override suspend fun setImageFolderUri(uri: String?) = Unit
-        override suspend fun setCheckAvailableStorage(enabled: Boolean) = Unit
-        override suspend fun setTrimFilenames(enabled: Boolean) = Unit
-        override suspend fun setMaxConcurrentFragments(max: Int) = Unit
-        override suspend fun setUseCookies(enabled: Boolean) = Unit
-        override suspend fun setPlatformCookieEnabled(platform: Platform, enabled: Boolean) = Unit
     }
 
     private companion object {

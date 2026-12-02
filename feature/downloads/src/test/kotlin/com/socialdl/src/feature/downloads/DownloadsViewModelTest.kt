@@ -14,14 +14,10 @@ import com.socialdl.src.core.download.DownloadManager
 import com.socialdl.src.core.download.DownloadWorkScheduler
 import com.socialdl.src.core.download.StorageSpaceChecker
 import com.socialdl.src.core.model.DownloadStatus
-import com.socialdl.src.core.model.Platform
-import com.socialdl.src.core.settings.AppSettings
-import com.socialdl.src.core.settings.SettingsRepository
+import com.socialdl.src.core.settings.InMemorySettingsRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
@@ -73,7 +69,7 @@ class DownloadsViewModelTest {
         downloadManager = DownloadManager(
             context = context,
             jobRepository = jobRepository,
-            settingsRepository = FakeSettingsRepository(),
+            settingsRepository = InMemorySettingsRepository(),
             workScheduler = scheduler,
             storageSpaceChecker = StorageSpaceChecker { Long.MAX_VALUE },
         )
@@ -224,25 +220,5 @@ class DownloadsViewModelTest {
         val cancelled = mutableListOf<String>()
         override suspend fun enqueue(jobId: String, wifiOnly: Boolean) = Unit
         override suspend fun cancel(jobId: String) { cancelled += jobId }
-    }
-
-    private class FakeSettingsRepository : SettingsRepository {
-        override val appSettings: Flow<AppSettings> = MutableStateFlow(AppSettings())
-        override val maxConcurrentDownloads: Flow<Int> = MutableStateFlow(2)
-        override val wifiOnlyDownloads: Flow<Boolean> = MutableStateFlow(false)
-        override val forceH264Transcode: Flow<Boolean> = MutableStateFlow(false)
-        override val startupPermissionsRequested: Flow<Boolean> = MutableStateFlow(true)
-        override suspend fun setMaxConcurrentDownloads(max: Int) = Unit
-        override suspend fun setWifiOnlyDownloads(wifiOnly: Boolean) = Unit
-        override suspend fun setForceH264Transcode(force: Boolean) = Unit
-        override suspend fun setStartupPermissionsRequested(requested: Boolean) = Unit
-        override suspend fun setAudioFolderUri(uri: String?) = Unit
-        override suspend fun setVideoFolderUri(uri: String?) = Unit
-        override suspend fun setImageFolderUri(uri: String?) = Unit
-        override suspend fun setCheckAvailableStorage(enabled: Boolean) = Unit
-        override suspend fun setTrimFilenames(enabled: Boolean) = Unit
-        override suspend fun setMaxConcurrentFragments(max: Int) = Unit
-        override suspend fun setUseCookies(enabled: Boolean) = Unit
-        override suspend fun setPlatformCookieEnabled(platform: Platform, enabled: Boolean) = Unit
     }
 }
