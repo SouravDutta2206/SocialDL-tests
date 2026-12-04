@@ -2,7 +2,10 @@ package com.socialdl.src.core.settings
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import com.socialdl.src.core.model.LibraryChannel
+import com.socialdl.src.core.model.LibrarySourceConfig
 import com.socialdl.src.core.model.Platform
+import com.socialdl.src.core.model.PythonLibraryId
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -87,5 +90,39 @@ class SettingsRepositoryImplTest {
         assertNull(cleared.audioFolderUri)
         assertNull(cleared.videoFolderUri)
         assertTrue(cleared.disabledCookiePlatforms.isEmpty())
+    }
+
+    @Test
+    fun `persists app update and per-library source settings with sanitization`() = runTest {
+        val defaults = repository.appSettings.first()
+        assertTrue(defaults.checkAppUpdatesOnLaunch)
+        assertEquals(LibraryChannel.NIGHTLY, defaults.sourceConfigFor(PythonLibraryId.YT_DLP).channel)
+        assertEquals(LibraryChannel.STABLE, defaults.sourceConfigFor(PythonLibraryId.GALLERY_DL).channel)
+        assertTrue(defaults.anyLibraryAutoUpdateEnabled)
+
+        repository.setCheckAppUpdatesOnLaunch(false)
+        repository.setLastAppUpdateCheckAt(123_456L)
+        repository.setLastLibraryAutoUpdateCheckAt(654_321L)
+        repository.updateLibrarySource(PythonLibraryId.GALLERY_DL) {
+            LibrarySourceConfig(
+                channel = LibraryChannel.CUSTOM,
+                customRepoUrl = "  https://codeberg.org/alice/gallery-dl  ",
+                customRef = "  dev  ",
+                autoUpdateEnabled = false,
+            )
+        }
+        repository.updateLibrarySource(PythonLibraryId.YT_DLP) { it.copy(lastCheckedAt = 999_000L) }
+
+        val updated = repository.appSettings.first()
+        assertFalse(updated.checkAppUpdatesOnLaunch)
+        assertEquals(123_456L, updated.lastAppUpdateCheckAt)
+        assertEquals(654_321L, updated.lastLibraryAutoUpdateCheckAt)
+
+        val gdl = updated.sourceConfigFor(PythonLibraryId.GALLERY_DL)
+        assertEquals(LibraryChannel.CUSTOM, gdl.channel)
+        assertEquals("https://codeberg.org/alice/gallery-dl", gdl.customRepoUrl)
+        assertEquals("dev", gdl.customRef)
+        assertFalse(gdl.autoUpdateEnabled)
+        assertEquals(999_000L, updated.sourceConfigFor(PythonLibraryId.YT_DLP).lastCheckedAt)
     }
 }
